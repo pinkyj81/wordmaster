@@ -30,7 +30,8 @@
 </div>
 
 <script>
-let questions = {{ words | tojson }};
+let questions = {{ (words | default([], true)) | tojson }};
+const testTextId = {{ (text_id | default('', true)) | tojson }};
 
 // ✅ 문제 순서를 무작위로 섞기
 questions = shuffle(questions);
@@ -120,6 +121,7 @@ function finishTest() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       test_name: testName,
+      text_id: testTextId,
       total_questions: totalQuestions,
       correct_answers: score,
       score: percent,

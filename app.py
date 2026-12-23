@@ -21,6 +21,24 @@ def now_kst():
     return datetime.now(KST).isoformat(timespec='seconds')
 
 
+def normalize_test_title(value: Any) -> str:
+    title = str(value or '').strip().lower()
+    if not title:
+        return ''
+    title = (
+        title.replace('’', "'")
+        .replace('‘', "'")
+        .replace('`', "'")
+        .replace('“', '"')
+        .replace('”', '"')
+    )
+    title = re.sub(r'\s+', ' ', title)
+    numbered = re.match(r'^0*(\d+)\.\s*(.+)$', title)
+    if numbered:
+        title = f"{int(numbered.group(1))}. {numbered.group(2).strip()}"
+    return title.strip()
+
+
 def normalize_language_value(language_value):
     language = (language_value or 'english').strip().lower()
     aliases = {
@@ -373,7 +391,7 @@ def index():
     source_params = {f'src{i}': src for i, src in enumerate(user_sources)}
     source_placeholders = ', '.join([f':src{i}' for i in range(len(user_sources))])
     source_params['current_user_id'] = current_user_id
-    
+
     query = text(f"""
         SELECT
     t.id,
@@ -422,9 +440,62 @@ ORDER BY t.id ASC;
     """)
     texts = db.session.execute(query, source_params).fetchall()
 
+    id_to_source = {}
+    title_to_sources = {}
+    title_to_latest_source = {}
+    title_to_latest_numeric_id = {}
+    for row in texts:
+        row_id = str(getattr(row, 'id', '') or '').strip()
+        row_title = str(getattr(row, 'title', '') or '').strip()
+        row_title_key = normalize_test_title(row_title)
+        row_source = str(getattr(row, 'source', '') or '').strip()
+        if row_id and row_source:
+            id_to_source[row_id] = row_source
+        if row_title_key and row_source:
+            if row_title_key not in title_to_sources:
+                title_to_sources[row_title_key] = set()
+            title_to_sources[row_title_key].add(row_source)
+            try:
+                row_numeric_id = int(row_id)
+            except Exception:
+                row_numeric_id = -1
+            prev_numeric_id = title_to_latest_numeric_id.get(row_title_key, -1)
+            if row_numeric_id >= prev_numeric_id:
+                title_to_latest_numeric_id[row_title_key] = row_numeric_id
+                title_to_latest_source[row_title_key] = row_source
+
+    initial_source = ""
+    recent_test_rows = db.session.execute(text("""
+        SELECT TOP 200 test_name
+        FROM test_records_rows
+        WHERE user_id = :user_id
+        ORDER BY completed_at DESC, created_at DESC
+    """), {"user_id": current_user_id}).fetchall()
+    for test_row in recent_test_rows:
+        test_name = str(getattr(test_row, 'test_name', '') or '').strip()
+        if not test_name:
+            continue
+        id_match = re.match(r'^(\d+)', test_name)
+        if id_match:
+            matched_source = id_to_source.get(id_match.group(1))
+            if matched_source:
+                initial_source = matched_source
+                break
+        test_name_key = normalize_test_title(test_name)
+        matched_sources = title_to_sources.get(test_name_key)
+        if matched_sources and len(matched_sources) == 1:
+            initial_source = next(iter(matched_sources))
+            break
+        if matched_sources and len(matched_sources) > 1:
+            latest_source = title_to_latest_source.get(test_name_key, '')
+            if latest_source:
+                initial_source = latest_source
+                break
+
     return render_template('index.html',
                            texts=texts,
-                           sources=user_sources)
+                           sources=user_sources,
+                           initial_source=initial_source)
 
 
 @app.route('/text_records')
@@ -625,7 +696,7 @@ def word_test(text_id):
             
         word_list.append(word_data)
     
-    return render_template('test_modal.html', words=word_list)
+    return render_template('test_modal.html', words=word_list, text_id=text_id)
 
 
 # ✅ 테스트 결과 저장
@@ -634,7 +705,12 @@ def word_test(text_id):
 def save_test_result():
     data = request.get_json()
     record_id = str(uuid.uuid4())
-    test_name = data.get('test_name', '')
+    test_name = str(data.get('test_name', '') or '').strip()
+    text_id = str(data.get('text_id', '') or '').strip()
+    if text_id:
+        normalized_prefix = f"{text_id} "
+        if not test_name.startswith(normalized_prefix):
+            test_name = f"{text_id} {test_name}" if test_name else text_id
     score = int(round(data.get('score', 0)))
     total = data.get('total_questions', 0)
     correct = data.get('correct_answers', 0)
